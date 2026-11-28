@@ -1,0 +1,40 @@
+{
+  "KB Component": {
+    "prefix": "kbcomp",
+    "body": [
+      "import { cn } from \"@/lib/utils\";",
+      "",
+      "interface ${1:ComponentName}Props {",
+      "\tclassName?: string;",
+      "}",
+      "",
+      "export function ${1:ComponentName}({ className }: ${1:ComponentName}Props) {",
+      "\treturn <div className={cn(\"$2\", className)}>$3</div>;",
+      "}",
+    ],
+    "description": "Skeleton komponen KodeBit dengan cn()",
+  },
+  "KB Page": {
+    "prefix": "kbpage",
+    "body": [
+      "import { PageHeader, Card, CardHeader } from \"@/components/ui\";",
+      "",
+      "export default function ${1:Page}Page() {",
+      "\treturn (",
+      "\t\t<>",
+      "\t\t\t<PageHeader title=\"$2\" desc=\"$3\" />",
+      "\t\t\t<Card>",
+      "\t\t\t\t<CardHeader title=\"$4\" desc=\"$5\" />",
+      "\t\t\t\t$6",
+      "\t\t\t</Card>",
+      "\t\t</>",
+      "\t);",
+      "}",
+    ],
+    "description": "Skeleton halaman KodeBit (PageHeader + Card)",
+  },
+  "KB Badge": {
+    "prefix": "kbbadge",
+    "body": ["<Badge status=\"$1\" />"],
+  },
+}
