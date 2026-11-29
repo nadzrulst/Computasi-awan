@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Plus } from "lucide-react";
-import { toast } from "sonner";
 import { WaAccountInfoDialog } from "@/components/shared/wa-account-info-dialog";
-import { Btn, Card, PageHeader } from "@/components/ui";
+import { Badge, Btn, Card, PageHeader } from "@/components/ui";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import type { AdminCustomer, AdminHostingOrder, WaHostingAccountInfo } from "@/types";
+import { Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
   HostingOrderCancelDialog,
   HostingOrderVerifyDialog,
@@ -21,12 +22,7 @@ import {
 import { HostingOrderStats } from "./hosting-order-stats";
 import { HostingOrderTable } from "./hosting-order-table";
 import { HostingOrderToolbar } from "./hosting-order-toolbar";
-import {
-  addMonthsIso,
-  generateHostingOrderCode,
-  orderToWaAccountInfo,
-  type HostingOrderFilter,
-} from "./hosting-order-utils";
+import { orderToWaAccountInfo, type HostingOrderFilter } from "./hosting-order-utils";
 
 const STATUS_PRIORITY: Record<AdminHostingOrder["status"], number> = {
   waiting_provision: 0,
@@ -38,13 +34,13 @@ const STATUS_PRIORITY: Record<AdminHostingOrder["status"], number> = {
 export function AdminHostingOrders({
   initialOrders,
   customers,
-  referenceDate,
 }: {
   initialOrders: AdminHostingOrder[];
   customers: AdminCustomer[];
   referenceDate: string;
 }) {
   const [orders, setOrders] = useState(initialOrders);
+  const [isLiveBackend, setIsLiveBackend] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<HostingOrderFilter>("all");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -52,6 +48,22 @@ export function AdminHostingOrders({
   const [provisionTarget, setProvisionTarget] = useState<AdminHostingOrder>();
   const [cancelTarget, setCancelTarget] = useState<AdminHostingOrder>();
   const [waInfoTarget, setWaInfoTarget] = useState<WaHostingAccountInfo>();
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<AdminHostingOrder[]>("/admin/hosting-orders")
+      .then((data) => {
+        if (cancelled) return;
+        setOrders(data);
+        setIsLiveBackend(true);
+      })
+      .catch(() => {
+        if (!cancelled) setIsLiveBackend(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const visibleOrders = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -73,96 +85,96 @@ export function AdminHostingOrders({
       });
   }, [orders, search, statusFilter]);
 
-  function handleCreateOrder(values: HostingOrderCreateValues) {
-    // TODO backend: POST /api/admin/hosting-orders
-    const nextId = Math.max(0, ...orders.map((order) => order.id)) + 1;
-    const orderCode = generateHostingOrderCode(referenceDate, nextId + 15);
-    const created: AdminHostingOrder = {
-      id: nextId,
-      orderCode,
-      customerId: values.customerId,
-      customerName: values.customerName,
-      customerEmail: values.customerEmail,
-      customerWhatsapp: values.customerWhatsapp,
-      domain: values.domain,
-      packageName: values.packageName,
-      periodMonths: values.periodMonths,
-      total: values.total,
-      orderedAt: referenceDate,
-      paymentProofNote: values.paymentProofNote || undefined,
-      isPaid: values.isPaid,
-      status: values.isPaid ? "waiting_provision" : "waiting_payment",
-    };
-
-    setOrders((current) => [created, ...current]);
-    setIsCreateOpen(false);
-    toast.success(`Pesanan ${orderCode} (${values.domain}) berhasil dicatat.`);
-  }
-
-  function handleVerifyPayment(orderId: number, proofNote: string) {
-    // TODO backend: POST /api/admin/hosting-orders/:id/verify-wa
-    setOrders((current) =>
-      current.map((order) =>
-        order.id === orderId
-          ? {
-              ...order,
-              isPaid: true,
-              status: "waiting_provision",
-              paymentProofNote: proofNote || "Bukti transfer WA terverifikasi",
-            }
-          : order,
-      ),
-    );
-    setVerifyTarget(undefined);
-    toast.success("Bukti transfer WA terverifikasi. Pesanan siap di-provision.");
-  }
-
-  function handleProvision(orderId: number, values: HostingProvisionValues) {
-    // TODO backend: POST /api/admin/hosting-orders/:id/provision
-    let updatedOrder: AdminHostingOrder | undefined;
-
-    setOrders((current) =>
-      current.map((order) => {
-        if (order.id !== orderId) return order;
-        updatedOrder = {
-          ...order,
-          status: "active",
-          isPaid: true,
-          panelUsername: values.panelUsername,
-          panelPassword: values.panelPassword,
-          clientAreaPassword: values.clientAreaPassword,
-          serverIp: values.serverIp,
-          homeRoot: values.homeRoot,
-          quotaLabel: values.quotaLabel,
-          nameserver1: values.nameserver1,
-          nameserver2: values.nameserver2,
-          panelUrl: values.panelUrl,
-          clientAreaUrl: values.clientAreaUrl,
-          activatedAt: referenceDate,
-          dueAt: addMonthsIso(referenceDate, order.periodMonths),
-        };
-        return updatedOrder;
-      }),
-    );
-
-    setProvisionTarget(undefined);
-    if (updatedOrder) {
-      setWaInfoTarget(orderToWaAccountInfo(updatedOrder));
+  async function handleCreateOrder(values: HostingOrderCreateValues) {
+    try {
+      const created = await apiFetch<AdminHostingOrder>("/admin/hosting-orders", {
+        method: "POST",
+        body: JSON.stringify({
+          customerName: values.customerName,
+          customerEmail: values.customerEmail,
+          customerWhatsapp: values.customerWhatsapp,
+          domain: values.domain,
+          packageName: values.packageName,
+          periodMonths: values.periodMonths,
+          total: values.total,
+          paymentProofNote: values.paymentProofNote,
+          isPaid: values.isPaid,
+        }),
+      });
+      setOrders((current) => [created, ...current]);
+      setIsLiveBackend(true);
+      setIsCreateOpen(false);
+      toast.success(`Pesanan ${created.orderCode} (${created.domain}) berhasil dicatat.`);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Gagal mencatat pesanan hosting."));
     }
-    toast.success("Akun hosting aktif! Format New Account Info siap dikirim ke WhatsApp.");
   }
 
-  function handleCancelOrder(orderId: number, reasonLabel: string) {
-    // TODO backend: POST /api/admin/hosting-orders/:id/cancel
-    setOrders((current) =>
-      current.map((order) =>
-        order.id === orderId
-          ? { ...order, status: "cancelled", cancellationReason: reasonLabel }
-          : order,
-      ),
+  async function handleVerifyPayment(orderId: number, proofNote: string) {
+    try {
+      const updated = await apiFetch<AdminHostingOrder>(
+        `/admin/hosting-orders/${orderId}/verify-wa`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            proofNote: proofNote || "Bukti transfer WA terverifikasi",
+          }),
+        },
+      );
+      setOrders((current) => current.map((order) => (order.id === orderId ? updated : order)));
+      setVerifyTarget(undefined);
+      toast.success("Bukti transfer WA terverifikasi. Pesanan siap di-provision.");
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Gagal memverifikasi bukti transfer WA."));
+    }
+  }
+
+  async function handleProvision(orderId: number, values: HostingProvisionValues) {
+    const loadingId = toast.loading(
+      `Menjalankan provisioning ${values.panelUsername} di container hosting-server…`,
     );
-    setCancelTarget(undefined);
-    toast.success(`Pesanan dibatalkan (${reasonLabel}).`);
+    try {
+      const updated = await apiFetch<AdminHostingOrder>(
+        `/admin/hosting-orders/${orderId}/provision`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            panelUsername: values.panelUsername,
+            panelPassword: values.panelPassword,
+            clientAreaPassword: values.clientAreaPassword,
+            serverIp: values.serverIp,
+            nameserver1: values.nameserver1,
+            nameserver2: values.nameserver2,
+          }),
+        },
+      );
+      toast.dismiss(loadingId);
+      const merged: AdminHostingOrder = {
+        ...updated,
+        quotaLabel: updated.quotaLabel ?? values.quotaLabel,
+      };
+      setOrders((current) => current.map((order) => (order.id === orderId ? merged : order)));
+      setProvisionTarget(undefined);
+      setWaInfoTarget(orderToWaAccountInfo(merged));
+      toast.success("Akun hosting aktif! Format New Account Info siap dikirim ke WhatsApp.");
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal menjalankan provisioning hosting."));
+    }
+  }
+
+  async function handleCancelOrder(orderId: number, reasonLabel: string) {
+    try {
+      const updated = await apiFetch<AdminHostingOrder>(`/admin/hosting-orders/${orderId}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reasonLabel }),
+      });
+      setOrders((current) => current.map((order) => (order.id === orderId ? updated : order)));
+      setCancelTarget(undefined);
+      toast.success(`Pesanan dibatalkan (${reasonLabel}).`);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Gagal membatalkan pesanan."));
+    }
   }
 
   return (
@@ -171,10 +183,15 @@ export function AdminHostingOrders({
         title="Pesanan Shared Hosting"
         desc="Verifikasi bukti transfer WhatsApp, jalankan provisioning OpenLiteSpeed + MariaDB + Pure-FTPd + PowerDNS/Cloudflare NAT, lalu kirim Info Akun ke WA."
         right={
-          <Btn onClick={() => setIsCreateOpen(true)}>
-            <Plus aria-hidden="true" className="h-4 w-4" />
-            Catat Pesanan WA
-          </Btn>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge status={isLiveBackend ? "Live" : "Menunggu"}>
+              {isLiveBackend ? "Backend Live" : "Mode Demo (Login Admin)"}
+            </Badge>
+            <Btn onClick={() => setIsCreateOpen(true)}>
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              Catat Pesanan WA
+            </Btn>
+          </div>
         }
       />
 

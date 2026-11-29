@@ -1,13 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { ArrowRight, CheckCircle2 } from "lucide-react";
+import { AlertCircle, ArrowRight, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { Btn } from "@/components/ui";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import type { User } from "@/types";
 import { AuthPasswordField } from "./auth-password-field";
 
 interface RegisterErrors {
@@ -20,6 +23,7 @@ interface RegisterErrors {
 }
 
 export function AuthRegisterForm() {
+  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
@@ -27,11 +31,14 @@ export function AuthRegisterForm() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState<RegisterErrors>({});
+  const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSuccessMessage("");
+    setFormError("");
 
     const cleanName = fullName.trim();
     const cleanEmail = email.trim();
@@ -60,13 +67,41 @@ export function AuthRegisterForm() {
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    const message = `Akun berhasil dibuat (demo). Kami kirim email verifikasi ke ${cleanEmail}.`;
-    setSuccessMessage(message);
-    toast.success("Pendaftaran berhasil (mode demo).");
+    setIsSubmitting(true);
+    try {
+      const created = await apiFetch<User>("/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          name: cleanName,
+          email: cleanEmail,
+          whatsapp: cleanWhatsapp,
+          password,
+        }),
+      });
+      setSuccessMessage(`Akun ${created.email} berhasil dibuat. Mengarahkan ke halaman login…`);
+      toast.success("Pendaftaran berhasil! Silakan login.");
+      router.push("/login");
+    } catch (err) {
+      const msg = getApiErrorMessage(err, "Pendaftaran gagal. Silakan coba lagi.");
+      setFormError(msg);
+      toast.error(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
     <form className="flex flex-1 flex-col" noValidate onSubmit={handleSubmit}>
+      {formError && (
+        <div
+          className="mb-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs leading-relaxed text-red-900 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200"
+          role="alert"
+        >
+          <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          <span>{formError}</span>
+        </div>
+      )}
+
       {successMessage && (
         <div
           className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs leading-relaxed text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
@@ -199,8 +234,12 @@ export function AuthRegisterForm() {
         </div>
       </div>
 
-      <Btn className="mt-5 h-11 w-full justify-center font-bold" type="submit">
-        Buat akun
+      <Btn
+        className="mt-5 h-11 w-full justify-center font-bold disabled:opacity-60"
+        disabled={isSubmitting}
+        type="submit"
+      >
+        {isSubmitting ? "Mendaftarkan…" : "Buat akun"}
         <ArrowRight aria-hidden="true" className="h-4 w-4" />
       </Btn>
 

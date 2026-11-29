@@ -1,29 +1,60 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { Btn, Card, CardHeader, PageHeader } from "@/components/ui";
+import { Badge, Btn, Card, CardHeader, PageHeader } from "@/components/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import type { AdminBankAccount, AdminSystemSettings } from "@/types";
 
 export function AdminSettings({ initialSettings }: { initialSettings: AdminSystemSettings }) {
   const [settings, setSettings] = useState(initialSettings);
+  const [isLiveBackend, setIsLiveBackend] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [newBankName, setNewBankName] = useState("");
   const [newAccountNumber, setNewAccountNumber] = useState("");
   const [newAccountHolder, setNewAccountHolder] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<Partial<AdminSystemSettings>>("/admin/settings")
+      .then((remote) => {
+        if (cancelled) return;
+        setSettings((prev) => ({ ...prev, ...remote }));
+        setIsLiveBackend(true);
+      })
+      .catch(() => {
+        if (!cancelled) setIsLiveBackend(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function updateField<K extends keyof AdminSystemSettings>(key: K, value: AdminSystemSettings[K]) {
     setSettings((current) => ({ ...current, [key]: value }));
   }
 
-  function handleSave(sectionLabel: string) {
-    // TODO backend: PUT /api/admin/settings
-    toast.success(`Pengaturan ${sectionLabel} berhasil disimpan.`);
+  async function handleSave(sectionLabel: string) {
+    setIsSaving(true);
+    try {
+      const saved = await apiFetch<Partial<AdminSystemSettings>>("/admin/settings", {
+        method: "PUT",
+        body: JSON.stringify(settings),
+      });
+      setSettings((prev) => ({ ...prev, ...saved }));
+      setIsLiveBackend(true);
+      toast.success(`Pengaturan ${sectionLabel} berhasil disimpan ke server.`);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, `Gagal menyimpan pengaturan ${sectionLabel}.`));
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   function handleAddBank() {
@@ -57,6 +88,11 @@ export function AdminSettings({ initialSettings }: { initialSettings: AdminSyste
       <PageHeader
         title="Pengaturan Sistem & Template WA"
         desc="Konfigurasi nomor WhatsApp billing, rekening transfer, Nameserver PowerDNS, Cloudflare NAT, dan template pesan otomatis."
+        right={
+          <Badge status={isLiveBackend ? "Live" : "Menunggu"}>
+            {isLiveBackend ? "Backend Live" : "Mode Demo (Login Admin)"}
+          </Badge>
+        }
       />
 
       <Tabs defaultValue="general">
@@ -103,9 +139,9 @@ export function AdminSettings({ initialSettings }: { initialSettings: AdminSyste
                 </div>
               </div>
               <div className="flex justify-end">
-                <Btn onClick={() => handleSave("umum & WhatsApp")}>
+                <Btn disabled={isSaving} onClick={() => handleSave("umum & WhatsApp")}>
                   <Save aria-hidden="true" className="h-4 w-4" />
-                  Simpan Identitas
+                  {isSaving ? "Menyimpan…" : "Simpan Identitas"}
                 </Btn>
               </div>
             </div>
@@ -267,9 +303,9 @@ export function AdminSettings({ initialSettings }: { initialSettings: AdminSyste
               </div>
 
               <div className="flex justify-end">
-                <Btn onClick={() => handleSave("server & DNS")}>
+                <Btn disabled={isSaving} onClick={() => handleSave("server & DNS")}>
                   <Save aria-hidden="true" className="h-4 w-4" />
-                  Simpan Konfigurasi DNS
+                  {isSaving ? "Menyimpan…" : "Simpan Konfigurasi DNS"}
                 </Btn>
               </div>
             </div>
@@ -317,9 +353,9 @@ export function AdminSettings({ initialSettings }: { initialSettings: AdminSyste
               </div>
 
               <div className="flex justify-end">
-                <Btn onClick={() => handleSave("template WhatsApp")}>
+                <Btn disabled={isSaving} onClick={() => handleSave("template WhatsApp")}>
                   <Save aria-hidden="true" className="h-4 w-4" />
-                  Simpan Template WA
+                  {isSaving ? "Menyimpan…" : "Simpan Template WA"}
                 </Btn>
               </div>
             </div>
@@ -373,9 +409,9 @@ export function AdminSettings({ initialSettings }: { initialSettings: AdminSyste
               </div>
 
               <div className="flex justify-end">
-                <Btn onClick={() => handleSave("aturan billing")}>
+                <Btn disabled={isSaving} onClick={() => handleSave("aturan billing")}>
                   <Save aria-hidden="true" className="h-4 w-4" />
-                  Simpan Aturan Billing
+                  {isSaving ? "Menyimpan…" : "Simpan Aturan Billing"}
                 </Btn>
               </div>
             </div>

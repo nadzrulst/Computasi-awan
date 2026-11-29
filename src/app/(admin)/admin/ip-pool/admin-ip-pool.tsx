@@ -1,8 +1,5 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Plus, Route, Search, Trash2 } from "lucide-react";
-import { toast } from "sonner";
 import { Badge, Btn, Card, CardHeader, EmptyState, PageHeader } from "@/components/ui";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,8 +19,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { AdminIpPoolProtocol, AdminIpPoolStatus, AdminIpPortPoolEntry } from "@/types";
+import { AlertTriangle, CheckCircle2, Plus, Route, Search, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 type PoolFilter = "all" | AdminIpPoolStatus;
 
@@ -44,6 +45,7 @@ const FILTER_TABS: ReadonlyArray<{ value: PoolFilter; label: string }> = [
 
 export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoolEntry[] }) {
   const [entries, setEntries] = useState(initialEntries);
+  const [isLiveBackend, setIsLiveBackend] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<PoolFilter>("all");
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -51,6 +53,27 @@ export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoo
   const [startPort, setStartPort] = useState(2206);
   const [count, setCount] = useState(5);
   const [protocol, setProtocol] = useState<AdminIpPoolProtocol>("SSH");
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<AdminIpPortPoolEntry[]>("/admin/ip-pool")
+      .then((data) => {
+        if (cancelled) return;
+        setEntries(data);
+        setIsLiveBackend(true);
+        if (data.length > 0) {
+          setPublicIp(data[0].publicIp);
+          const maxPort = data.reduce((max, item) => Math.max(max, item.natPort), 2200);
+          setStartPort(maxPort + 1);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIsLiveBackend(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const visibleEntries = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -72,40 +95,30 @@ export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoo
     (item) => item.status === "reserved" || item.status === "issue",
   ).length;
 
-  function handleAddPortRange(event: React.FormEvent<HTMLFormElement>) {
+  async function handleAddPortRange(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    // TODO backend: POST /api/admin/ip-pool/batch
-    const existingPorts = new Set(entries.map((item) => `${item.publicIp}:${item.natPort}`));
-    const created: AdminIpPortPoolEntry[] = [];
-    let nextId = Math.max(0, ...entries.map((item) => item.id)) + 1;
-
-    for (let index = 0; index < count; index += 1) {
-      const port = startPort + index;
-      if (existingPorts.has(`${publicIp}:${port}`)) continue;
-      created.push({
-        id: nextId,
-        publicIp: publicIp.trim(),
-        natPort: port,
-        protocol,
-        status: "available",
-        note: `Slot ${protocol} baru siap dialokasikan`,
+    try {
+      const created = await apiFetch<AdminIpPortPoolEntry[]>("/admin/ip-pool/batch", {
+        method: "POST",
+        body: JSON.stringify({
+          publicIp: publicIp.trim(),
+          startPort,
+          count,
+          protocol,
+        }),
       });
-      nextId += 1;
+      setEntries((current) => [...current, ...created]);
+      setIsLiveBackend(true);
+      setIsAddOpen(false);
+      setStartPort(startPort + count);
+      toast.success(`${created.length} slot port NAT berhasil ditambahkan ke pool.`);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Gagal menambahkan rentang port NAT."));
     }
-
-    if (created.length === 0) {
-      toast.error("Semua port di rentang tersebut sudah terdaftar.");
-      return;
-    }
-
-    setEntries((current) => [...current, ...created]);
-    setIsAddOpen(false);
-    setStartPort(startPort + count);
-    toast.success(`${created.length} slot port NAT berhasil ditambahkan ke pool.`);
   }
 
   function handleToggleIssue(entry: AdminIpPortPoolEntry) {
-    // TODO backend: PATCH /api/admin/ip-pool/:id
+    // shortcut: backend Go MVP belum memiliki PATCH /api/admin/ip-pool/:id; perubahan hanya di state UI.
     const nextStatus: AdminIpPoolStatus = entry.status === "issue" ? "available" : "issue";
     setEntries((current) =>
       current.map((item) => (item.id === entry.id ? { ...item, status: nextStatus } : item)),
@@ -118,7 +131,7 @@ export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoo
   }
 
   function handleReleasePort(entry: AdminIpPortPoolEntry) {
-    // TODO backend: POST /api/admin/ip-pool/:id/release
+    // shortcut: backend Go MVP belum memiliki POST /api/admin/ip-pool/:id/release; perubahan hanya di state UI.
     setEntries((current) =>
       current.map((item) =>
         item.id === entry.id
@@ -137,7 +150,7 @@ export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoo
   }
 
   function handleDelete(entryId: number) {
-    // TODO backend: DELETE /api/admin/ip-pool/:id
+    // shortcut: backend Go MVP belum memiliki DELETE /api/admin/ip-pool/:id; perubahan hanya di state UI.
     setEntries((current) => current.filter((item) => item.id !== entryId));
     toast.success("Slot port dihapus dari pool.");
   }
@@ -148,10 +161,15 @@ export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoo
         title="IP Pool & Port Forwarding NAT"
         desc="Inventaris port NAT publik pada host Ubuntu Server agar alokasi SSH/RDP container LXD tidak pernah bentrok."
         right={
-          <Btn onClick={() => setIsAddOpen(true)}>
-            <Plus aria-hidden="true" className="h-4 w-4" />
-            Tambah Rentang Port
-          </Btn>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge status={isLiveBackend ? "Live" : "Menunggu"}>
+              {isLiveBackend ? "Backend Live" : "Mode Demo (Login Admin)"}
+            </Badge>
+            <Btn onClick={() => setIsAddOpen(true)}>
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              Tambah Rentang Port
+            </Btn>
+          </div>
         }
       />
 
@@ -243,7 +261,7 @@ export function AdminIpPool({ initialEntries }: { initialEntries: AdminIpPortPoo
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-left text-sm">
+            <table className="w-full min-w-215 text-left text-sm">
               <thead className="bg-slate-50 text-[11px] tracking-wide text-slate-500 uppercase">
                 <tr>
                   <th className="px-5 py-3 font-semibold">IP Publik : Port</th>

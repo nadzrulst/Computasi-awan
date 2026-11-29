@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
-import { Btn, Card, PageHeader } from "@/components/ui";
+import { Badge, Btn, Card, PageHeader } from "@/components/ui";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import type { AdminCustomer, AdminVpsInstance } from "@/types";
 import { generateHostingPassword } from "../hosting/hosting-utils";
 import {
@@ -36,6 +37,7 @@ export function AdminVpsInstances({
   referenceDate: string;
 }) {
   const [instances, setInstances] = useState(initialInstances);
+  const [isLiveBackend, setIsLiveBackend] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<VpsInstanceFilter>("all");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -43,6 +45,22 @@ export function AdminVpsInstances({
   const [extendTarget, setExtendTarget] = useState<AdminVpsInstance>();
   const [suspendTarget, setSuspendTarget] = useState<AdminVpsInstance>();
   const [terminateTarget, setTerminateTarget] = useState<AdminVpsInstance>();
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<AdminVpsInstance[]>("/admin/vps-instances")
+      .then((data) => {
+        if (cancelled) return;
+        setInstances(data);
+        setIsLiveBackend(true);
+      })
+      .catch(() => {
+        if (!cancelled) setIsLiveBackend(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const detailTarget = useMemo(
     () => instances.find((item) => item.id === detailTargetId),
@@ -69,65 +87,104 @@ export function AdminVpsInstances({
     });
   }, [instances, referenceDate, search, statusFilter]);
 
-  function handleCreate(values: VpsInstanceCreateValues) {
-    // TODO backend: POST /api/admin/vps-instances (lxc launch + limits + proxy nat)
-    const nextId = Math.max(0, ...instances.map((item) => item.id)) + 1;
-    const created: AdminVpsInstance = {
-      id: nextId,
-      containerName: values.containerName,
-      runtimeType: values.runtimeType,
-      osImage: values.osImage,
-      customerId: values.customerId,
-      customerName: values.customerName,
-      customerEmail: values.customerEmail,
-      customerWhatsapp: values.customerWhatsapp,
-      packageName: values.packageName,
-      vcpuLimit: values.vcpuLimit,
-      ramGbLimit: values.ramGbLimit,
-      diskGbLimit: values.diskGbLimit,
-      ramUsedGb: 0.2,
-      diskUsedGb: 0.6,
-      internalIp: `10.120.44.${100 + nextId}`,
-      publicIp: values.publicIp,
-      natPort: values.natPort,
-      username: values.username,
-      password: values.password,
-      powerState: "running",
-      isSuspended: false,
-      startedAt: referenceDate,
-      dueAt: addMonthsToVpsDate(referenceDate, values.periodMonths),
-    };
-
-    setInstances((current) => [created, ...current]);
-    setIsCreateOpen(false);
-    setDetailTargetId(created.id);
-    toast.success(`Container ${created.containerName} aktif! Info login siap dikirim ke WA.`);
-  }
-
-  function handleTogglePower(instance: AdminVpsInstance) {
-    // TODO backend: POST /api/admin/vps-instances/:id/power (lxc start / lxc stop)
-    const nextState = instance.powerState === "running" ? "stopped" : "running";
-    setInstances((current) =>
-      current.map((item) =>
-        item.id === instance.id
-          ? { ...item, powerState: nextState, ramUsedGb: nextState === "running" ? 0.3 : 0 }
-          : item,
-      ),
+  async function handleCreate(values: VpsInstanceCreateValues) {
+    const loadingId = toast.loading(
+      `Menjalankan lxc launch untuk ${values.containerName} di Ubuntu Server…`,
     );
-    toast.success(
-      nextState === "running"
-        ? `Container ${instance.containerName} dijalankan (lxc start).`
-        : `Container ${instance.containerName} dihentikan (lxc stop).`,
+    try {
+      const created = await apiFetch<AdminVpsInstance>("/admin/vps-instances", {
+        method: "POST",
+        body: JSON.stringify({
+          containerName: values.containerName,
+          runtimeType: values.runtimeType,
+          osImage: values.osImage,
+          customerName: values.customerName,
+          customerEmail: values.customerEmail,
+          customerWhatsapp: values.customerWhatsapp,
+          packageName: values.packageName,
+          vcpuLimit: values.vcpuLimit,
+          ramGbLimit: values.ramGbLimit,
+          diskGbLimit: values.diskGbLimit,
+          natPort: values.natPort,
+          username: values.username,
+          password: values.password,
+          periodMonths: values.periodMonths,
+        }),
+      });
+      toast.dismiss(loadingId);
+      setInstances((current) => [created, ...current]);
+      setIsLiveBackend(true);
+      setIsCreateOpen(false);
+      setDetailTargetId(created.id);
+      toast.success(`Container ${created.containerName} aktif! Info login siap dikirim ke WA.`);
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal membuat container VPS di backend."));
+    }
+  }
+
+  async function handleTogglePower(instance: AdminVpsInstance) {
+    const action = instance.powerState === "running" ? "stop" : "start";
+    const loadingId = toast.loading(
+      `${action === "start" ? "Menyalakan" : "Menghentikan"} ${instance.containerName}…`,
     );
+    try {
+      const res = await apiFetch<{ containerName: string; powerState: "running" | "stopped" }>(
+        `/admin/vps-instances/${instance.id}/power`,
+        {
+          method: "POST",
+          body: JSON.stringify({ action }),
+        },
+      );
+      toast.dismiss(loadingId);
+      setInstances((current) =>
+        current.map((item) =>
+          item.id === instance.id
+            ? {
+                ...item,
+                powerState: res.powerState,
+                ramUsedGb: res.powerState === "running" ? Math.max(item.ramUsedGb, 0.3) : 0,
+              }
+            : item,
+        ),
+      );
+      toast.success(
+        res.powerState === "running"
+          ? `Container ${instance.containerName} dijalankan (lxc start).`
+          : `Container ${instance.containerName} dihentikan (lxc stop).`,
+      );
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal mengubah status power container."));
+    }
   }
 
-  function handleRestart(instance: AdminVpsInstance) {
-    // TODO backend: POST /api/admin/vps-instances/:id/restart (lxc restart)
-    toast.success(`Container ${instance.containerName} di-restart (lxc restart).`);
+  async function handleRestart(instance: AdminVpsInstance) {
+    const loadingId = toast.loading(`Me-restart container ${instance.containerName}…`);
+    try {
+      await apiFetch(`/admin/vps-instances/${instance.id}/restart`, { method: "POST" });
+      toast.dismiss(loadingId);
+      toast.success(`Container ${instance.containerName} di-restart (lxc restart).`);
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal me-restart container."));
+    }
   }
 
-  function handleExtend(instanceId: number, months: number, unsuspend: boolean) {
-    // TODO backend: POST /api/admin/vps-instances/:id/extend
+  async function handleExtend(instanceId: number, months: number, unsuspend: boolean) {
+    const target = instances.find((item) => item.id === instanceId);
+    if (target?.isSuspended && unsuspend) {
+      try {
+        await apiFetch(`/admin/vps-instances/${instanceId}/power`, {
+          method: "POST",
+          body: JSON.stringify({ action: "start" }),
+        });
+      } catch (err) {
+        toast.error(getApiErrorMessage(err, "Gagal menyalakan ulang container saat perpanjangan."));
+        return;
+      }
+    }
+    // shortcut: backend Go belum punya endpoint /extend; jatuh tempo diperbarui di UI sampai endpoint billing ditambahkan.
     setInstances((current) =>
       current.map((item) => {
         if (item.id !== instanceId) return item;
@@ -145,49 +202,88 @@ export function AdminVpsInstances({
     toast.success(`Masa aktif VPS diperpanjang ${months} bulan.`);
   }
 
-  function handleToggleSuspendRequest(instance: AdminVpsInstance) {
+  async function handleToggleSuspendRequest(instance: AdminVpsInstance) {
     if (!instance.isSuspended) {
       setSuspendTarget(instance);
       return;
     }
-    // TODO backend: POST /api/admin/vps-instances/:id/unsuspend
-    setInstances((current) =>
-      current.map((item) =>
-        item.id === instance.id
-          ? { ...item, isSuspended: false, powerState: "running", ramUsedGb: 0.3 }
-          : item,
-      ),
-    );
-    toast.success(`Container ${instance.containerName} diaktifkan kembali.`);
+    const loadingId = toast.loading(`Mengaktifkan kembali ${instance.containerName}…`);
+    try {
+      await apiFetch(`/admin/vps-instances/${instance.id}/power`, {
+        method: "POST",
+        body: JSON.stringify({ action: "start" }),
+      });
+      toast.dismiss(loadingId);
+      setInstances((current) =>
+        current.map((item) =>
+          item.id === instance.id
+            ? { ...item, isSuspended: false, powerState: "running", ramUsedGb: 0.3 }
+            : item,
+        ),
+      );
+      toast.success(`Container ${instance.containerName} diaktifkan kembali.`);
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal mengaktifkan kembali container."));
+    }
   }
 
-  function handleConfirmSuspend(instanceId: number, reasonLabel: string) {
-    // TODO backend: POST /api/admin/vps-instances/:id/suspend
-    setInstances((current) =>
-      current.map((item) =>
-        item.id === instanceId
-          ? { ...item, isSuspended: true, powerState: "stopped", ramUsedGb: 0 }
-          : item,
-      ),
-    );
-    setSuspendTarget(undefined);
-    toast.success(`Container ditangguhkan (${reasonLabel}).`);
+  async function handleConfirmSuspend(instanceId: number, reasonLabel: string) {
+    const loadingId = toast.loading("Menghentikan container untuk suspend…");
+    try {
+      await apiFetch(`/admin/vps-instances/${instanceId}/power`, {
+        method: "POST",
+        body: JSON.stringify({ action: "stop" }),
+      });
+      toast.dismiss(loadingId);
+      setInstances((current) =>
+        current.map((item) =>
+          item.id === instanceId
+            ? { ...item, isSuspended: true, powerState: "stopped", ramUsedGb: 0 }
+            : item,
+        ),
+      );
+      setSuspendTarget(undefined);
+      toast.success(`Container ditangguhkan (${reasonLabel}).`);
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal menangguhkan container."));
+    }
   }
 
-  function handleResetPassword(instance: AdminVpsInstance) {
-    // TODO backend: POST /api/admin/vps-instances/:id/reset-password
+  async function handleResetPassword(instance: AdminVpsInstance) {
     const nextPassword = generateHostingPassword();
-    setInstances((current) =>
-      current.map((item) => (item.id === instance.id ? { ...item, password: nextPassword } : item)),
-    );
-    toast.success("Password VPS baru dibuat. Segera kirim ke WA pelanggan.");
+    const loadingId = toast.loading(`Memperbarui password ${instance.username} di LXD…`);
+    try {
+      await apiFetch(`/admin/vps-instances/${instance.id}/reset-password`, {
+        method: "POST",
+        body: JSON.stringify({ password: nextPassword }),
+      });
+      toast.dismiss(loadingId);
+      setInstances((current) =>
+        current.map((item) =>
+          item.id === instance.id ? { ...item, password: nextPassword } : item,
+        ),
+      );
+      toast.success("Password VPS baru diterapkan di container. Segera kirim ke WA pelanggan.");
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal mereset password VPS."));
+    }
   }
 
-  function handleTerminate(instanceId: number) {
-    // TODO backend: DELETE /api/admin/vps-instances/:id (lxc delete --force)
-    setInstances((current) => current.filter((item) => item.id !== instanceId));
-    setTerminateTarget(undefined);
-    toast.success("Container VPS dihapus permanen dan port NAT dikembalikan ke pool.");
+  async function handleTerminate(instanceId: number) {
+    const loadingId = toast.loading("Menghapus container VPS permanen (lxc delete --force)…");
+    try {
+      await apiFetch(`/admin/vps-instances/${instanceId}`, { method: "DELETE" });
+      toast.dismiss(loadingId);
+      setInstances((current) => current.filter((item) => item.id !== instanceId));
+      setTerminateTarget(undefined);
+      toast.success("Container VPS dihapus permanen dan port NAT dikembalikan ke pool.");
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, "Gagal menghapus container VPS."));
+    }
   }
 
   async function copyText(label: string, value: string) {
@@ -205,10 +301,15 @@ export function AdminVpsInstances({
         title="Instance VPS Aktif (LXD)"
         desc="Kelola container VPS LXD pada Ubuntu Server: kontrol Start/Stop/Restart, limit CPU/RAM/Disk, port NAT SSH/RDP, perpanjangan, dan kirim kredensial ke WhatsApp."
         right={
-          <Btn onClick={() => setIsCreateOpen(true)}>
-            <Plus aria-hidden="true" className="h-4 w-4" />
-            Buat Container VPS
-          </Btn>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge status={isLiveBackend ? "Live" : "Menunggu"}>
+              {isLiveBackend ? "Backend Live" : "Mode Demo (Login Admin)"}
+            </Badge>
+            <Btn onClick={() => setIsCreateOpen(true)}>
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              Buat Container VPS
+            </Btn>
+          </div>
         }
       />
 

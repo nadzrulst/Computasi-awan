@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import type { PanelMariaDbData, PanelMariaDbDatabase, PanelMariaDbUser } from "@/types";
 
 const PASSWORD_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!#";
@@ -47,6 +48,7 @@ function randomPassword(length = 12) {
 export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData }) {
   const [databases, setDatabases] = useState(initialData.databases);
   const [users, setUsers] = useState(initialData.users);
+  const [isBusy, setIsBusy] = useState(false);
 
   const [isDbDialogOpen, setIsDbDialogOpen] = useState(false);
   const [dbSuffix, setDbSuffix] = useState("");
@@ -59,7 +61,7 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
   const [privileges, setPrivileges] = useState<PanelMariaDbUser["privileges"]>("ALL PRIVILEGES");
   const [userError, setUserError] = useState("");
 
-  function handleCreateDatabase(event: React.FormEvent<HTMLFormElement>) {
+  async function handleCreateDatabase(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleaned = dbSuffix
       .trim()
@@ -74,44 +76,68 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
       setDbError(`Database ${fullName} sudah ada.`);
       return;
     }
-    // TODO backend: POST /api/panel/databases (CREATE DATABASE)
-    const created: PanelMariaDbDatabase = {
-      id: `db-${Date.now()}`,
-      name: fullName,
-      sizeMb: 0,
-      tableCount: 0,
-      assignedUsers: [],
-      charset: "utf8mb4_unicode_ci",
-      createdAt: "Baru saja",
-    };
-    setDatabases((current) => [created, ...current]);
-    setSelectedDbName(fullName);
-    setDbSuffix("");
+    setIsBusy(true);
     setDbError("");
-    setIsDbDialogOpen(false);
-    toast.success(`Database ${fullName} berhasil dibuat di MariaDB.`);
+    try {
+      await apiFetch<{ name: string }>("/panel/databases", {
+        method: "POST",
+        body: JSON.stringify({ name: fullName }),
+      });
+      const created: PanelMariaDbDatabase = {
+        id: `db-${Date.now()}`,
+        name: fullName,
+        sizeMb: 0,
+        tableCount: 0,
+        assignedUsers: [],
+        charset: "utf8mb4_unicode_ci",
+        createdAt: "Baru saja",
+      };
+      setDatabases((current) => [created, ...current]);
+      setSelectedDbName(fullName);
+      setDbSuffix("");
+      setIsDbDialogOpen(false);
+      toast.success(`Database ${fullName} berhasil dibuat di MariaDB (hosting-server).`);
+    } catch (err) {
+      const msg = getApiErrorMessage(err, "Gagal membuat database MariaDB.");
+      setDbError(msg);
+      toast.error(msg);
+    } finally {
+      setIsBusy(false);
+    }
   }
 
-  function handleDeleteDatabase(db: PanelMariaDbDatabase) {
-    // TODO backend: DELETE /api/panel/databases/:name (DROP DATABASE)
-    setDatabases((current) => current.filter((item) => item.id !== db.id));
-    setUsers((current) =>
-      current.map((user) => ({
-        ...user,
-        databases: user.databases.filter((name) => name !== db.name),
-      })),
-    );
-    toast.success(`Database ${db.name} dihapus.`);
+  async function handleDeleteDatabase(db: PanelMariaDbDatabase) {
+    const loadingId = toast.loading(`Menghapus database ${db.name} di MariaDB…`);
+    try {
+      await apiFetch(`/panel/databases/${encodeURIComponent(db.name)}`, { method: "DELETE" });
+      toast.dismiss(loadingId);
+      setDatabases((current) => current.filter((item) => item.id !== db.id));
+      setUsers((current) =>
+        current.map((user) => ({
+          ...user,
+          databases: user.databases.filter((name) => name !== db.name),
+        })),
+      );
+      toast.success(`Database ${db.name} dihapus dari MariaDB.`);
+    } catch (err) {
+      toast.dismiss(loadingId);
+      toast.error(getApiErrorMessage(err, `Gagal menghapus database ${db.name}.`));
+    }
   }
 
-  function handleCreateUser(event: React.FormEvent<HTMLFormElement>) {
+  async function handleCreateUser(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleaned = userSuffix
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_]/g, "");
-    if (!cleaned || !userPassword.trim()) {
-      setUserError("Nama user dan password MariaDB wajib diisi.");
+    if (!cleaned || userPassword.trim().length < 6) {
+      setUserError("Nama user dan password MariaDB (min. 6 karakter) wajib diisi.");
+      return;
+    }
+    const targetDb = selectedDbName || databases[0]?.name;
+    if (!targetDb) {
+      setUserError("Buat minimal satu database terlebih dahulu.");
       return;
     }
     const fullUsername = `${initialData.prefix}${cleaned}`;
@@ -119,40 +145,54 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
       setUserError(`User ${fullUsername} sudah terdaftar.`);
       return;
     }
-    // TODO backend: POST /api/panel/databases/users (CREATE USER + GRANT)
-    const targetDb = selectedDbName || databases[0]?.name;
-    const created: PanelMariaDbUser = {
-      id: `dbu-${Date.now()}`,
-      username: fullUsername,
-      host: "localhost",
-      databases: targetDb ? [targetDb] : [],
-      privileges,
-      createdAt: "Baru saja",
-    };
-    setUsers((current) => [created, ...current]);
-    if (targetDb) {
+    setIsBusy(true);
+    setUserError("");
+    try {
+      await apiFetch("/panel/databases/users", {
+        method: "POST",
+        body: JSON.stringify({
+          username: fullUsername,
+          password: userPassword.trim(),
+          database: targetDb,
+          privileges,
+        }),
+      });
+      const created: PanelMariaDbUser = {
+        id: `dbu-${Date.now()}`,
+        username: fullUsername,
+        host: "localhost",
+        databases: [targetDb],
+        privileges,
+        createdAt: "Baru saja",
+      };
+      setUsers((current) => [created, ...current]);
       setDatabases((current) =>
         current.map((db) =>
           db.name === targetDb ? { ...db, assignedUsers: [...db.assignedUsers, fullUsername] } : db,
         ),
       );
+      setUserSuffix("");
+      setUserPassword(randomPassword());
+      setIsUserDialogOpen(false);
+      toast.success(`User MariaDB ${fullUsername} dibuat di server dengan hak ${privileges}.`);
+    } catch (err) {
+      const msg = getApiErrorMessage(err, "Gagal membuat user MariaDB.");
+      setUserError(msg);
+      toast.error(msg);
+    } finally {
+      setIsBusy(false);
     }
-    setUserSuffix("");
-    setUserPassword(randomPassword());
-    setUserError("");
-    setIsUserDialogOpen(false);
-    toast.success(`User MariaDB ${fullUsername} dibuat dengan hak ${privileges}.`);
   }
 
   function handleResetUserPassword(user: PanelMariaDbUser) {
-    // TODO backend: POST /api/panel/databases/users/:username/reset-password
+    // shortcut: backend Go MVP belum memiliki endpoint reset password user MariaDB.
     const nextPass = randomPassword();
     navigator.clipboard?.writeText(nextPass).catch(() => {});
     toast.success(`Password baru ${user.username}: ${nextPass} (disalin ke clipboard).`);
   }
 
   function handleDeleteUser(user: PanelMariaDbUser) {
-    // TODO backend: DELETE /api/panel/databases/users/:username (DROP USER)
+    // shortcut: backend Go MVP belum memiliki endpoint DROP USER MariaDB.
     setUsers((current) => current.filter((item) => item.id !== user.id));
     setDatabases((current) =>
       current.map((db) => ({
@@ -247,7 +287,7 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
                 />
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-sm">
+                  <table className="w-full min-w-190 text-left text-sm">
                     <thead className="bg-slate-50 text-[11px] tracking-wide text-slate-500 uppercase">
                       <tr>
                         <th className="px-4 py-2.5 font-semibold">Nama Database</th>
@@ -329,7 +369,7 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
                 />
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-sm">
+                  <table className="w-full min-w-190 text-left text-sm">
                     <thead className="bg-slate-50 text-[11px] tracking-wide text-slate-500 uppercase">
                       <tr>
                         <th className="px-4 py-2.5 font-semibold">Username</th>
@@ -435,7 +475,9 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
               <Btn onClick={() => setIsDbDialogOpen(false)} variant="outline">
                 Batal
               </Btn>
-              <Btn type="submit">Buat Database</Btn>
+              <Btn disabled={isBusy} type="submit">
+                {isBusy ? "Membuat…" : "Buat Database"}
+              </Btn>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -533,7 +575,9 @@ export function DatabaseContent({ initialData }: { initialData: PanelMariaDbData
               <Btn onClick={() => setIsUserDialogOpen(false)} variant="outline">
                 Batal
               </Btn>
-              <Btn type="submit">Buat User</Btn>
+              <Btn disabled={isBusy} type="submit">
+                {isBusy ? "Membuat…" : "Buat User"}
+              </Btn>
             </DialogFooter>
           </form>
         </DialogContent>

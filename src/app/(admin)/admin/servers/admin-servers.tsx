@@ -1,18 +1,29 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CloudCog, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { Btn, PageHeader } from "@/components/ui";
+import { Badge, Btn, PageHeader } from "@/components/ui";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { AdminServerMonitorData, AdminSystemService, AdminVpsInstance } from "@/types";
 import { ServerHostCards } from "./server-host-cards";
 import { ServerLxdNatTable, type NatRuleCreateValues } from "./server-lxd-nat-table";
 import { ServerServicesPanel } from "./server-services-panel";
 
+interface ServerTelemetryResponse {
+  telemetry: {
+    hostname: string;
+    os: string;
+    numCpu: number;
+    driverMode: string;
+  };
+  maintenanceMode: boolean;
+}
+
 export function AdminServers({
   initialData,
-  vpsInstances,
+  vpsInstances: initialVpsInstances,
 }: {
   initialData: AdminServerMonitorData;
   vpsInstances: AdminVpsInstance[];
@@ -20,20 +31,53 @@ export function AdminServers({
   const [host, setHost] = useState(initialData.host);
   const [services, setServices] = useState(initialData.services);
   const [natRules, setNatRules] = useState(initialData.natRules);
+  const [vpsInstances, setVpsInstances] = useState(initialVpsInstances);
+  const [driverMode, setDriverMode] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  function handleRefreshTelemetry() {
-    // TODO backend: GET /api/admin/servers/telemetry
+  const loadTelemetry = useCallback(async (showFeedback: boolean) => {
     setIsRefreshing(true);
-    setTimeout(() => {
+    try {
+      const [telemetryRes, liveVps] = await Promise.all([
+        apiFetch<ServerTelemetryResponse>("/admin/servers/telemetry"),
+        apiFetch<AdminVpsInstance[]>("/admin/vps-instances").catch(() => null),
+      ]);
+      setHost((current) => ({
+        ...current,
+        hostname: telemetryRes.telemetry.hostname || current.hostname,
+        cpuCores: telemetryRes.telemetry.numCpu || current.cpuCores,
+        cpuThreads: telemetryRes.telemetry.numCpu || current.cpuThreads,
+        maintenanceMode: telemetryRes.maintenanceMode,
+      }));
+      if (liveVps) {
+        setVpsInstances(liveVps);
+      }
+      setDriverMode(telemetryRes.telemetry.driverMode);
+      if (showFeedback) {
+        toast.success(
+          `Telemetri diperbarui (driver: ${telemetryRes.telemetry.driverMode}, ${telemetryRes.telemetry.numCpu} CPU).`,
+        );
+      }
+    } catch (err) {
+      if (showFeedback) {
+        toast.error(getApiErrorMessage(err, "Gagal memuat telemetri server dari backend."));
+      }
+    } finally {
       setIsRefreshing(false);
-      toast.success("Telemetri host Ubuntu Server & LXD diperbarui.");
-    }, 500);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTelemetry(false);
+  }, [loadTelemetry]);
+
+  function handleRefreshTelemetry() {
+    void loadTelemetry(true);
   }
 
   function handleSyncCloudflare() {
-    // TODO backend: POST /api/admin/servers/cloudflare-sync
+    // shortcut: sinkronisasi Cloudflare belum tersedia di MVP backend Go.
     setHost((current) => ({ ...current, cloudflareZoneStatus: "syncing" }));
     setTimeout(() => {
       setHost((current) => ({ ...current, cloudflareZoneStatus: "synced" }));
@@ -41,32 +85,44 @@ export function AdminServers({
     }, 700);
   }
 
-  function handleToggleMaintenance(enabled: boolean) {
-    // TODO backend: PATCH /api/admin/servers/maintenance
-    setHost((current) => ({ ...current, maintenanceMode: enabled }));
-    toast.success(
-      enabled
-        ? "Mode maintenance diaktifkan untuk host."
-        : "Mode maintenance dimatikan. Server kembali normal.",
-    );
+  async function handleToggleMaintenance(enabled: boolean) {
+    try {
+      const res = await apiFetch<{ maintenanceMode: boolean }>("/admin/servers/maintenance", {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      });
+      setHost((current) => ({ ...current, maintenanceMode: res.maintenanceMode }));
+      toast.success(
+        res.maintenanceMode
+          ? "Mode maintenance diaktifkan untuk host."
+          : "Mode maintenance dimatikan. Server kembali normal.",
+      );
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Gagal mengubah mode maintenance."));
+    }
   }
 
-  function handleRestartService(service: AdminSystemService) {
-    // TODO backend: POST /api/admin/servers/services/:id/restart
+  async function handleRestartService(service: AdminSystemService) {
     setRestartingId(service.id);
-    setTimeout(() => {
+    try {
+      await apiFetch(`/admin/servers/services/${encodeURIComponent(service.id)}/restart`, {
+        method: "POST",
+      });
       setServices((current) =>
         current.map((item) =>
           item.id === service.id ? { ...item, status: "running", uptime: "0h 0j" } : item,
         ),
       );
-      setRestartingId(null);
       toast.success(`${service.name} (${service.scope}) berhasil di-restart.`);
-    }, 650);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, `Gagal me-restart ${service.name}.`));
+    } finally {
+      setRestartingId(null);
+    }
   }
 
   function handleToggleNatRule(ruleId: number) {
-    // TODO backend: PATCH /api/admin/servers/nat-rules/:id
+    // shortcut: pengelolaan NAT rule individual belum memiliki endpoint di MVP Go.
     setNatRules((current) =>
       current.map((rule) => (rule.id === ruleId ? { ...rule, isActive: !rule.isActive } : rule)),
     );
@@ -74,13 +130,11 @@ export function AdminServers({
   }
 
   function handleDeleteNatRule(ruleId: number) {
-    // TODO backend: DELETE /api/admin/servers/nat-rules/:id
     setNatRules((current) => current.filter((rule) => rule.id !== ruleId));
     toast.success("Rule NAT dihapus.");
   }
 
   function handleAddNatRule(values: NatRuleCreateValues) {
-    // TODO backend: POST /api/admin/servers/nat-rules
     const nextId = Math.max(0, ...natRules.map((rule) => rule.id)) + 1;
     setNatRules((current) => [...current, { id: nextId, ...values, isActive: true }]);
     toast.success(`Rule NAT port ${values.publicPort} → ${values.targetContainer} ditambahkan.`);
@@ -90,14 +144,17 @@ export function AdminServers({
     <>
       <PageHeader
         title="Monitoring Server, Service & NAT"
-        desc="Pantau host Ubuntu Server (6 Core · 12 GB RAM · 120 GB), container LXD, service OpenLiteSpeed · MariaDB · Pure-FTPd · PowerDNS, serta aturan NAT."
+        desc="Pantau host Ubuntu Server, container LXD, service OpenLiteSpeed · MariaDB · Pure-FTPd · PowerDNS, serta aturan NAT."
         right={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge status={driverMode ? "Live" : "Menunggu"}>
+              {driverMode ? `Live (${driverMode})` : "Mode Demo (Login Admin)"}
+            </Badge>
             <Btn onClick={handleSyncCloudflare} variant="outline">
               <CloudCog aria-hidden="true" className="h-4 w-4" />
               Sync Cloudflare NAT
             </Btn>
-            <Btn onClick={handleRefreshTelemetry}>
+            <Btn disabled={isRefreshing} onClick={handleRefreshTelemetry}>
               <RefreshCw
                 aria-hidden="true"
                 className={cn("h-4 w-4", isRefreshing && "animate-spin")}
