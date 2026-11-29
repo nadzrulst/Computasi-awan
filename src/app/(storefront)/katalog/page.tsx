@@ -47,7 +47,7 @@ export default function Page() {
 
   return (
     <>
-      <section className="border-b border-slate-100 bg-gradient-to-b from-blue-50/60 to-white">
+      <section className="border-b border-slate-100 bg-linear-to-b from-blue-50/60 to-white">
         <div className="mx-auto max-w-6xl px-4 py-20 text-center">
           <span className="inline-flex rounded-full bg-blue-100 px-3 py-1 text-xs font-semibold text-blue-700">
             Shared Hosting &amp; VPS LXD Indonesia
