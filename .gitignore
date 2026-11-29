@@ -43,3 +43,12 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Backend Go binaries & runtime data
+backend/cloudnova-api
+backend/cloudnova-api.exe
+backend/data/*.json
+backend/.env
+
+# Arsip mentah landing page (versi aktif ada di src/app/(landing)/)
+LandingPage/
